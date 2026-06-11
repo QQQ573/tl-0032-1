@@ -1,0 +1,151 @@
+config:
+  target: "http://localhost:3001"
+  phases:
+    - duration: 60
+      arrivalRate: 5
+      rampTo: 50
+      name: "Warm up phase - ramp up to 50 concurrent users"
+    - duration: 120
+      arrivalRate: 50
+      name: "Sustained load - 50 concurrent users"
+    - duration: 30
+      arrivalRate: 50
+      rampTo: 0
+      name: "Cool down phase"
+  defaults:
+    headers:
+      Content-Type: "application/json"
+  variables:
+    username: "vet1"
+    password: "password123"
+
+scenarios:
+  - name: "User login and browse applications"
+    weight: 40
+    flow:
+      - post:
+          url: "/auth/login"
+          json:
+            username: "{{ username }}"
+            password: "{{ password }}"
+          capture:
+            - json: "$.accessToken"
+              as: "token"
+      - think: 2
+      - get:
+          url: "/applications"
+          headers:
+            Authorization: "Bearer {{ token }}"
+      - think: 3
+      - get:
+          url: "/applications?status=pending_approval"
+          headers:
+            Authorization: "Bearer {{ token }}"
+      - think: 2
+
+  - name: "Create application flow"
+    weight: 30
+    flow:
+      - post:
+          url: "/auth/login"
+          json:
+            username: "{{ username }}"
+            password: "{{ password }}"
+          capture:
+            - json: "$.accessToken"
+              as: "token"
+      - think: 1
+      - get:
+          url: "/tigers"
+          headers:
+            Authorization: "Bearer {{ token }}"
+          capture:
+            - json: "$[0].id"
+              as: "tigerId"
+      - think: 2
+      - post:
+          url: "/applications"
+          headers:
+            Authorization: "Bearer {{ token }}"
+          json:
+            tigerId: "{{ tigerId }}"
+            sourceZoo: "广州动物园"
+            targetZoo: "深圳动物园"
+            purpose: "联合繁殖计划"
+          capture:
+            - json: "$.id"
+              as: "applicationId"
+            - json: "$.version"
+              as: "version"
+      - think: 3
+
+  - name: "Approval flow (concurrency test)"
+    weight: 20
+    flow:
+      - post:
+          url: "/auth/login"
+          json:
+            username: "approver1"
+            password: "password123"
+          capture:
+            - json: "$.accessToken"
+              as: "approverToken"
+      - think: 1
+      - get:
+          url: "/applications?status=pending_approval"
+          headers:
+            Authorization: "Bearer {{ approverToken }}"
+          capture:
+            - json: "$[0].id"
+              as: "appId"
+              strict: false
+            - json: "$[0].version"
+              as: "appVersion"
+              strict: false
+      - think: 2
+      - ifTrue: "{{ appId }}"
+        then:
+          - post:
+              url: "/applications/{{ appId }}/approve"
+              headers:
+                Authorization: "Bearer {{ approverToken }}"
+              json:
+                version: "{{ appVersion }}"
+                approvalComment: "同意调运"
+
+  - name: "GPS track upload"
+    weight: 10
+    flow:
+      - post:
+          url: "/auth/login"
+          json:
+            username: "{{ username }}"
+            password: "{{ password }}"
+          capture:
+            - json: "$.accessToken"
+              as: "token"
+      - think: 1
+      - get:
+          url: "/applications?status=in_transit"
+          headers:
+            Authorization: "Bearer {{ token }}"
+          capture:
+            - json: "$[0].id"
+              as: "appId"
+              strict: false
+      - think: 2
+      - ifTrue: "{{ appId }}"
+        then:
+          - loop:
+              - post:
+                  url: "/gps/track"
+                  headers:
+                    Authorization: "Bearer {{ token }}"
+                  json:
+                    applicationId: "{{ appId }}"
+                    latitude: 23.1291
+                    longitude: 113.2644
+                    altitude: 50
+                    speed: 60
+              - think: 5
+            count: 3
